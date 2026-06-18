@@ -12,6 +12,17 @@ from sentence_transformers import SentenceTransformer
 from .embed import embed_text
 
 
+# The native vector index created by load_fixture.py. The procedure's first
+# argument must match this exact name, or Neo4j raises IndexNotFound.
+INDEX_NAME = "recipe_descriptions"
+
+_VECTOR_QUERY = """
+CALL db.index.vector.queryNodes($index_name, $k, $vector)
+YIELD node, score
+RETURN node.id AS recipe_id, node.name AS name, score
+"""
+
+
 def vector_candidates(
     driver,
     embedder: SentenceTransformer,
@@ -27,10 +38,25 @@ def vector_candidates(
         by Neo4j); higher = more similar
     Length of the returned list is at most k. Results are ordered by score DESC.
     """
-    # TODO: Embed the query string into a 384-dim vector using embed_text(embedder, query).
+    # Embed the query with the SAME helper the fixture used, so the query
+    # vector lives in the same space as the indexed embeddings. Returns a
+    # plain Python list[float] of length 384 — the shape the procedure wants.
+    qvec = embed_text(embedder, query)
 
-    # TODO: Use Neo4j's native vector index to retrieve the top-k similar
-    #       :Recipe nodes for that vector, returning recipe_id, name, and
-    #       similarity score for each.
+    # Bind index name, k, and the vector as parameters — never f-string them
+    # into the Cypher (injection surface + Python-list serialization break).
+    with driver.session() as session:
+        result = session.run(_VECTOR_QUERY, index_name=INDEX_NAME, k=k, vector=qvec)
+        candidates = [
+            {
+                "recipe_id": record["recipe_id"],
+                "name": record["name"],
+                "score": float(record["score"]),
+            }
+            for record in result
+        ]
 
-    raise NotImplementedError("vector_candidates not implemented")
+    # db.index.vector.queryNodes already yields rows in score-DESC order, but
+    # sort defensively so the contract holds regardless of driver/version.
+    candidates.sort(key=lambda c: c["score"], reverse=True)
+    return candidates

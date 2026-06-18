@@ -16,6 +16,15 @@ from __future__ import annotations
 STRUCTURAL_BOOST_PER_FIELD = 0.1
 
 
+def _is_non_empty(value) -> bool:
+    """A field is non-empty when it is not None and (for lists) not []."""
+    if value is None:
+        return False
+    if isinstance(value, (list, tuple, str)) and len(value) == 0:
+        return False
+    return True
+
+
 def fuse(
     vector_results: list[dict],
     contexts: dict[str, dict],
@@ -44,10 +53,30 @@ def fuse(
     A "non-empty" context field is one that is not None and (for the list
     field) not an empty list.
     """
-    # TODO: For each entry in vector_results, look up its context dict,
-    #       compute the fused score per the rule above, and assemble the
-    #       output dict.
+    fused: list[dict] = []
 
-    # TODO: Sort the resulting list by fused score DESC and return it.
+    for result in vector_results:
+        recipe_id = result["recipe_id"]
+        context = contexts.get(
+            recipe_id, {"cuisine": None, "author": None, "ingredients": []}
+        )
 
-    raise NotImplementedError("fuse not implemented")
+        boost = STRUCTURAL_BOOST_PER_FIELD * (
+            int(_is_non_empty(context.get("cuisine")))
+            + int(_is_non_empty(context.get("author")))
+            + int(_is_non_empty(context.get("ingredients")))
+        )
+
+        fused.append(
+            {
+                "recipe_id": recipe_id,
+                "name": result["name"],
+                "score": float(result["score"]) + boost,
+                "context": context,
+            }
+        )
+
+    # Sort by fused score DESC. Python's sort is stable, so candidates with
+    # equal fused scores keep their incoming (vector-DESC) order.
+    fused.sort(key=lambda r: r["score"], reverse=True)
+    return fused
