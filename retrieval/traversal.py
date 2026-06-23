@@ -9,6 +9,17 @@ This is the "G" in GraphRAG.
 from __future__ import annotations
 
 
+_CONTEXT_QUERY = """
+MATCH (r:Recipe {id: $id})
+OPTIONAL MATCH (r)-[:OF_CUISINE]->(c:Cuisine)
+OPTIONAL MATCH (r)-[:BY_AUTHOR]->(a:Author)
+OPTIONAL MATCH (r)-[:USES_INGREDIENT]->(i:Ingredient)
+RETURN c.name AS cuisine,
+       a.name AS author,
+       collect(DISTINCT i.name) AS ingredients
+"""
+
+
 def expand_context(driver, recipe_id: str) -> dict:
     """Return the 1-hop structural context for a :Recipe node.
 
@@ -19,11 +30,21 @@ def expand_context(driver, recipe_id: str) -> dict:
       - "ingredients" (list[str]): the names of all linked :Ingredient nodes
         (sorted alphabetically for deterministic ordering)
     """
-    # TODO: Write a single Cypher query that starts from the :Recipe with
-    #       the given id and gathers, via OPTIONAL MATCH, the linked
-    #       :Cuisine name, :Author name, and the collected :Ingredient names.
+    with driver.session() as session:
+        record = session.run(_CONTEXT_QUERY, id=recipe_id).single()
 
-    # TODO: Return the result as the documented dict shape (alphabetize
-    #       the ingredient list so output is deterministic).
+    # A known recipe id always returns one row. If the id is unknown, MATCH
+    # yields nothing and .single() returns None — surface empty context.
+    if record is None:
+        return {"cuisine": None, "author": None, "ingredients": []}
 
-    raise NotImplementedError("expand_context not implemented")
+    # collect(DISTINCT i.name) drops nulls, so a context-bare recipe yields []
+    # rather than [None]. Sort for deterministic output regardless of storage
+    # order.
+    ingredients = sorted(record["ingredients"])
+
+    return {
+        "cuisine": record["cuisine"],
+        "author": record["author"],
+        "ingredients": ingredients,
+    }
